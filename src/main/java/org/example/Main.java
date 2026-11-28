@@ -11,28 +11,33 @@ import org.telegram.telegrambots.updatesreceivers.DefaultBotSession;
 
 /**
  * Главный класс приложения: собирает слои бота (хранилище, каталог фильмов, логика,
- * Telegram-адаптер) и запускает бота.
+ * Telegram-адаптер) и запускает бота. Все настройки берутся из переменных окружения.
  */
 public class Main {
 
-    /** Адрес базы данных SQLite: файл создаётся в рабочей папке при первом запуске. */
-    private static final String DATABASE_URL = "jdbc:sqlite:watchlist.db";
+    /** Название переменной окружения с адресом PostgreSQL, например {@code jdbc:postgresql://localhost:5432/moviebot}. */
+    private static final String DATABASE_URL_ENV_VAR = "DB_URL";
+
+    /** Название переменной окружения с именем пользователя базы данных. */
+    private static final String DATABASE_USER_ENV_VAR = "DB_USER";
+
+    /** Название переменной окружения с паролем пользователя базы данных. */
+    private static final String DATABASE_PASSWORD_ENV_VAR = "DB_PASSWORD";
 
     /** Название переменной окружения, в которой хранится токен API Кинопоиска. */
     private static final String KINOPOISK_TOKEN_ENV_VAR = "KINOPOISK_API_TOKEN";
 
     /**
-     * Точка входа в программу. Создаёт хранилище и каталог, передаёт их в логику
+     * Точка входа в программу. Подключается к базе данных, создаёт каталог, передаёт всё в логику
      * и регистрирует бота в Telegram.
      * @param args аргументы командной строки
      * @throws Exception если возникает ошибка при инициализации сессии TelegramBotsApi
      */
     public static void main(String[] args) throws Exception {
-        String kinopoiskToken = System.getenv(KINOPOISK_TOKEN_ENV_VAR);
-        if (kinopoiskToken == null || kinopoiskToken.isBlank()) {
-            throw new IllegalStateException("Переменная окружения " + KINOPOISK_TOKEN_ENV_VAR + " не задана!");
-        }
-        WatchlistStorage storage = new JdbcWatchlistStorage(DATABASE_URL);
+        Environment environment = new Environment();
+        String kinopoiskToken = environment.require(KINOPOISK_TOKEN_ENV_VAR);
+        WatchlistStorage storage = new JdbcWatchlistStorage(environment.require(DATABASE_URL_ENV_VAR),
+                environment.require(DATABASE_USER_ENV_VAR), environment.require(DATABASE_PASSWORD_ENV_VAR));
         MovieCatalog catalog = new KinopoiskCatalog(kinopoiskToken);
         BotLogic botLogic = new BotLogic(storage, catalog);
         TelegramBotsApi botsApi = new TelegramBotsApi(DefaultBotSession.class);
