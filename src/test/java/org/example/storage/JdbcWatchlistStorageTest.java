@@ -1,6 +1,5 @@
 package org.example.storage;
 
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -8,15 +7,22 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import org.example.catalog.Movie;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.TestInstance;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
- * Тесты хранилища {@link JdbcWatchlistStorage}. Каждый тест работает с файлом базы
- * во временной папке, которую JUnit удаляет после теста.
+ * Тесты хранилища {@link JdbcWatchlistStorage} на настоящем сервере PostgreSQL. Сервер поднимается
+ * Testcontainers в Docker один раз на весь класс, а перед каждым тестом таблица очищается, поэтому
+ * тесты не зависят друг от друга. Если Docker не запущен, тесты этого класса пропускаются.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class JdbcWatchlistStorageTest {
 
     /** Идентификатор первого пользователя в тестах. */
@@ -25,19 +31,45 @@ class JdbcWatchlistStorageTest {
     /** Идентификатор второго пользователя в тестах. */
     private final long secondUserId = 2L;
 
-    /** Временная папка, в которой лежит файл базы для текущего теста. */
-    @TempDir
-    Path tempDirectory;
+    /** Контейнер с PostgreSQL; запускается один раз перед всеми тестами класса. */
+    private PostgreSQLContainer<?> postgres;
 
     /** Проверяемое хранилище; создаётся заново перед каждым тестом. */
     private JdbcWatchlistStorage storage;
 
     /**
-     * Создаёт хранилище поверх пустой базы данных во временной папке.
+     * Запускает контейнер с PostgreSQL. Если Docker недоступен, все тесты класса пропускаются.
+     */
+    @BeforeAll
+    void startDatabase() {
+        Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
+                "Docker не запущен: тесты хранилища пропущены");
+        postgres = new PostgreSQLContainer<>("postgres:16");
+        postgres.start();
+    }
+
+    /**
+     * Останавливает контейнер после всех тестов класса.
+     */
+    @AfterAll
+    void stopDatabase() {
+        if (postgres != null) {
+            postgres.stop();
+        }
+    }
+
+    /**
+     * Создаёт хранилище и очищает таблицу, чтобы каждый тест начинался с пустой базы.
+     * @throws SQLException если очистить таблицу не удалось
      */
     @BeforeEach
-    void setUp() {
-        storage = new JdbcWatchlistStorage(urlOf("watchlist.db"));
+    void setUp() throws SQLException {
+        storage = newStorage();
+        try (Connection connection = DriverManager.getConnection(postgres.getJdbcUrl(),
+                postgres.getUsername(), postgres.getPassword());
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate("TRUNCATE TABLE watchlist_movies");
+        }
     }
 
     /** Фильм «Матрица» для тестов. */
@@ -217,17 +249,17 @@ class JdbcWatchlistStorageTest {
     }
 
     /**
-     * Данные остаются в файле базы и видны при повторном открытии другим экземпляром хранилища.
+     * Данные лежат в базе, а не в объекте хранилища: их видит другой экземпляр, подключённый
+     * к той же базе (так бот видит списки после перезапуска).
      */
     @Test
     void survivesReopen() {
-        String url = urlOf("reopen.db");
-        JdbcWatchlistStorage first = new JdbcWatchlistStorage(url);
+        JdbcWatchlistStorage first = storage;
         first.add(1L, matrix);
         first.add(1L, avatar);
         first.add(2L, dune);
 
-        JdbcWatchlistStorage second = new JdbcWatchlistStorage(url);
+        JdbcWatchlistStorage second = newStorage();
 
         Assertions.assertEquals(unrated(matrix, avatar), second.getAll(1L));
         Assertions.assertEquals(unrated(dune), second.getAll(2L));
@@ -238,10 +270,9 @@ class JdbcWatchlistStorageTest {
      */
     @Test
     void reopenKeepsData() {
-        String url = urlOf("again.db");
-        new JdbcWatchlistStorage(url).add(1L, matrix);
+        storage.add(1L, matrix);
 
-        JdbcWatchlistStorage second = new JdbcWatchlistStorage(url);
+        JdbcWatchlistStorage second = newStorage();
         second.add(1L, avatar);
 
         Assertions.assertEquals(unrated(matrix, avatar), second.getAll(1L));
@@ -350,70 +381,49 @@ class JdbcWatchlistStorageTest {
     }
 
     /**
-     * Оценки остаются в файле базы и видны после повторного открытия, то есть переживают
-     * перезапуск бота.
+     * Оценки лежат в базе и видны другому экземпляру хранилища, то есть переживают перезапуск бота.
      */
     @Test
     void ratingsSurviveReopen() {
-        String url = urlOf("ratings.db");
-        JdbcWatchlistStorage first = new JdbcWatchlistStorage(url);
+        JdbcWatchlistStorage first = storage;
         first.add(1L, matrix);
         first.add(1L, avatar);
         first.rate(1L, matrix.id(), 9);
 
-        JdbcWatchlistStorage second = new JdbcWatchlistStorage(url);
+        JdbcWatchlistStorage second = newStorage();
 
         Assertions.assertEquals(List.of(new WatchlistEntry(matrix, 9),
                 new WatchlistEntry(avatar, WatchlistEntry.NOT_RATED)), second.getAll(1L));
     }
 
     /**
-     * База, созданная до появления оценок, обновляется при открытии: сохранённые фильмы остаются,
-     * получают статус «не оценён» и их можно оценить.
-     * @throws SQLException если не удалось подготовить старую базу
+     * Ошибки базы при чтении, добавлении, оценке и удалении превращаются в IllegalStateException
+     * с понятным сообщением: таблица удалена, поэтому каждый запрос падает.
+     * @throws SQLException если удалить таблицу не удалось
      */
     @Test
-    void upgradesOldDatabase() throws SQLException {
-        String url = urlOf("old.db");
-        try (Connection connection = DriverManager.getConnection(url);
+    void queryErrorsAreReported() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(postgres.getJdbcUrl(),
+                postgres.getUsername(), postgres.getPassword());
              Statement statement = connection.createStatement()) {
-            statement.executeUpdate("CREATE TABLE watchlist_movies ("
-                    + "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
-                    + "movie_id INTEGER NOT NULL, title TEXT NOT NULL, year INTEGER NOT NULL, "
-                    + "rating REAL NOT NULL, UNIQUE (user_id, movie_id))");
-            statement.executeUpdate("INSERT INTO watchlist_movies (user_id, movie_id, title, year, rating) "
-                    + "VALUES (1, 301, 'Матрица', 1999, 8.5)");
+            statement.executeUpdate("DROP TABLE watchlist_movies");
         }
 
-        JdbcWatchlistStorage upgraded = new JdbcWatchlistStorage(url);
+        IllegalStateException read = Assertions.assertThrows(IllegalStateException.class,
+                () -> storage.getAll(firstUserId));
+        Assertions.assertEquals("Не удалось прочитать список пользователя 1", read.getMessage());
 
-        Assertions.assertEquals(unrated(matrix), upgraded.getAll(1L));
-        Assertions.assertTrue(upgraded.rate(1L, matrix.id(), 9));
-        Assertions.assertEquals(List.of(new WatchlistEntry(matrix, 9)), upgraded.getAll(1L));
-    }
+        IllegalStateException add = Assertions.assertThrows(IllegalStateException.class,
+                () -> storage.add(firstUserId, matrix));
+        Assertions.assertEquals("Не удалось добавить фильм пользователю 1", add.getMessage());
 
-    /**
-     * Ошибка базы данных превращается в {@link IllegalStateException}, а не в проверяемое исключение.
-     */
-    @Test
-    void invalidUrl() {
-        IllegalStateException exception = Assertions.assertThrows(IllegalStateException.class,
-                () -> new JdbcWatchlistStorage("jdbc:no-such-database:test"));
-        Assertions.assertEquals("Не удалось подготовить базу данных jdbc:no-such-database:test",
-                exception.getMessage());
-    }
+        IllegalStateException rate = Assertions.assertThrows(IllegalStateException.class,
+                () -> storage.rate(firstUserId, matrix.id(), 5));
+        Assertions.assertEquals("Не удалось сохранить оценку пользователя 1", rate.getMessage());
 
-    /**
-     * Если файл базы нельзя создать (нет такой папки), хранилище сообщает об этом
-     * {@link IllegalStateException}.
-     */
-    @Test
-    void unavailableFile() {
-        String url = urlOf("no-such-directory/watchlist.db");
-
-        IllegalStateException exception = Assertions.assertThrows(IllegalStateException.class,
-                () -> new JdbcWatchlistStorage(url));
-        Assertions.assertEquals("Не удалось подготовить базу данных " + url, exception.getMessage());
+        IllegalStateException remove = Assertions.assertThrows(IllegalStateException.class,
+                () -> storage.remove(firstUserId, matrix.id()));
+        Assertions.assertEquals("Не удалось удалить фильм у пользователя 1", remove.getMessage());
     }
 
     /**
@@ -430,11 +440,10 @@ class JdbcWatchlistStorageTest {
     }
 
     /**
-     * Строит адрес базы SQLite для файла во временной папке.
-     * @param fileName имя или относительный путь файла внутри временной папки
-     * @return адрес в формате JDBC
+     * Создаёт новый экземпляр хранилища, подключённый к базе в контейнере.
+     * @return хранилище; таблица в базе создаётся, если её ещё нет
      */
-    private String urlOf(String fileName) {
-        return "jdbc:sqlite:" + tempDirectory.resolve(fileName);
+    private JdbcWatchlistStorage newStorage() {
+        return new JdbcWatchlistStorage(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
     }
 }
