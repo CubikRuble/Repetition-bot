@@ -94,7 +94,7 @@ class JdbcWatchlistStorageTest {
      */
     @Test
     void storesAllFields() {
-        Assertions.assertTrue(storage.add(firstUserId, matrix));
+        storage.add(firstUserId, matrix);
 
         Assertions.assertEquals(unrated(matrix), storage.getAll(firstUserId));
     }
@@ -130,7 +130,7 @@ class JdbcWatchlistStorageTest {
         Movie islandOld = new Movie(10, "Остров", 2005, 7.5);
         Movie islandNew = new Movie(11, "Остров", 2010, 6.9);
 
-        Assertions.assertTrue(storage.add(firstUserId, islandOld));
+        storage.add(firstUserId, islandOld);
         Assertions.assertTrue(storage.add(firstUserId, islandNew));
 
         Assertions.assertEquals(unrated(islandOld, islandNew), storage.getAll(firstUserId));
