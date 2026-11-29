@@ -5,6 +5,7 @@ import org.example.catalog.MovieCatalog;
 import org.example.logic.BotLogic;
 import org.example.storage.JdbcWatchlistStorage;
 import org.example.storage.WatchlistStorage;
+import org.example.telegram.BotOptionsFactory;
 import org.example.telegram.TelegramBot;
 import org.telegram.telegrambots.meta.TelegramBotsApi;
 import org.telegram.telegrambots.updatesreceivers.DefaultBotSession;
@@ -41,7 +42,7 @@ public class Main {
         MovieCatalog catalog = new KinopoiskCatalog(kinopoiskToken);
         BotLogic botLogic = new BotLogic(storage, catalog);
         TelegramBotsApi botsApi = new TelegramBotsApi(DefaultBotSession.class);
-        botsApi.registerBot(new TelegramBot(botLogic));
+        botsApi.registerBot(new TelegramBot(botLogic, new BotOptionsFactory().create(environment)));
         System.out.println("Бот запущен!");
     }
 }

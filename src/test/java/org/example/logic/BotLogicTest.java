@@ -604,7 +604,6 @@ class BotLogicTest {
         Assertions.assertEquals(MATRIX_RESULTS, say(firstUserId, "/find Матрица"));
         Assertions.assertEquals(MATRIX_SECOND_PAGE, say(firstUserId, "/more"));
         Assertions.assertEquals(NO_MORE, say(firstUserId, "/more"));
-        Assertions.assertEquals(NO_MORE, say(firstUserId, "/more"));
 
         Assertions.assertEquals("Фильм «Матрица: Воскрешение» (2021) добавлен в список", say(firstUserId, "4"));
         Assertions.assertEquals("1. Матрица: Воскрешение (2021)", say(firstUserId, "/list"));

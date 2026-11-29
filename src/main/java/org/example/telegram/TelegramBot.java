@@ -6,6 +6,7 @@ import org.example.Environment;
 import org.example.logic.BotLogic;
 import org.example.logic.Button;
 import org.example.logic.Reply;
+import org.telegram.telegrambots.bots.DefaultBotOptions;
 import org.telegram.telegrambots.bots.TelegramLongPollingBot;
 import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
@@ -35,8 +36,10 @@ public class TelegramBot extends TelegramLongPollingBot {
     /**
      * Создаёт адаптер для переданной логики бота.
      * @param botLogic логика диалога
+     * @param options настройки подключения к Telegram, в том числе прокси
      */
-    public TelegramBot(BotLogic botLogic) {
+    public TelegramBot(BotLogic botLogic, DefaultBotOptions options) {
+        super(options);
         this.botLogic = botLogic;
     }
 

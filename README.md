@@ -105,4 +105,134 @@
 - storage/WatchlistStorage — интерфейс хранилища; storage/JdbcWatchlistStorage — хранение в PostgreSQL (отдельный сервер базы данных, а не файл).
 - storage/WatchlistEntry — запись списка: фильм (`Movie`) и оценка пользователя (`0` — «не оценён»). Оценка принадлежит паре «пользователь — фильм», поэтому `Movie` и каталог про оценки ничего не знают.
 - telegram/TelegramBot — принимает сообщения и нажатия кнопок Telegram и отправляет ответы.
-- Main — связывает части и запускает бота; Environment — чтение настроек из переменных окружения.
+- Main — связывает части и запускает бота; Environment — чтение настроек из переменных окружения; telegram/BotOptionsFactory — настройки подключения к Telegram, в том числе прокси.
+
+## Запуск
+
+Бот хранит данные в PostgreSQL. Сервер базы поднимается в Docker, ставить PostgreSQL вручную не нужно.
+
+1. Скопируйте `.env.example` в `.env` и заполните значения: токен бота, токен kinopoisk.dev, имя базы, пользователь и пароль (файл `.env` в git не попадает).
+2. Поднимите базу: `docker compose up -d db`.
+3. Задайте переменные окружения для запуска из IDE или терминала: `BOT_TOKEN`, `KINOPOISK_API_TOKEN`, `DB_URL=jdbc:postgresql://localhost:5432/moviebot`, `DB_USER`, `DB_PASSWORD` (имя базы в адресе — значение `DB_NAME` из `.env`).
+4. Запустите `org.example.Main`. Таблица создаётся при первом запуске сама.
+
+Тесты запускаются командой `mvn test`. Тесты хранилища сами поднимают временную базу PostgreSQL через Testcontainers, поэтому им нужен запущенный Docker; без Docker они пропускаются, остальные тесты работают без него.
+
+## Развёртывание на облачном сервере (Reg.ru Cloud)
+
+Бот развёрнут на облачном сервере Reg.ru Cloud и работает круглосуточно, независимо от компьютера
+разработчика. Он получает сообщения методом long polling (сам опрашивает Telegram), поэтому ему не
+нужны ни домен, ни открытые порты. Всё запускается в Docker: на сервере не нужны ни Java, ни Maven,
+ни PostgreSQL.
+
+Использованный сервер: Ubuntu 24.04 LTS, 1 ядро, 1 ГБ памяти, 10 ГБ NVMe. Проект везде использует
+Java 25 (`maven.compiler.release` в `pom.xml` и образы `temurin-25` в `Dockerfile`).
+
+### Создание сервера и вход
+
+1. В панели https://cloud.reg.ru/panel/servers/ создайте сервер с образом Ubuntu 24.04 LTS и
+   запомните его IP-адрес.
+2. Пароль пользователя `root` приходит на почту (его можно сбросить в панели).
+3. Подключитесь: `ssh root@<IP сервера>`. Команда открывает защищённую консоль на сервере.
+
+### Подготовка сервера
+
+1. Swap на 2 ГБ. Сборке Maven нужно около 1 ГБ памяти, а на сервере её 1 ГБ, поэтому без подкачки
+   сборка может оборваться по нехватке памяти:
+   ```bash
+   fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+   echo '/swapfile none swap sw 0 0' >> /etc/fstab
+   ```
+   `fallocate` создаёт файл на 2 ГБ, `mkswap` и `swapon` делают из него область подкачки, строка в
+   `/etc/fstab` включает её после перезагрузки.
+2. Docker: `curl -fsSL https://get.docker.com | sh` (скрипт ставит Docker и команду
+   `docker compose`). Проверка: `docker compose version`.
+
+### Перенос проекта
+
+Либо `git clone <ссылка на репозиторий>` на сервере, либо с компьютера разработчика:
+
+```bash
+tar -czf bot.tar.gz --exclude=target --exclude=.git --exclude=.idea --exclude=.env Repetition-bot
+scp bot.tar.gz root@<IP сервера>:~
+```
+
+На сервере: `tar -xzf bot.tar.gz && cd Repetition-bot`. В архив не попадают сборка, служебные файлы
+и `.env` с секретами. Команды `docker compose` нужно выполнять в папке, где лежит
+`docker-compose.yml`.
+
+### Настройки
+
+Скопируйте `.env.example` в `.env` (`cp .env.example .env`) и заполните его командой `nano .env`. Файл
+`.env` в Git не попадает. Docker Compose передаёт значения в контейнеры, а бот читает их из
+переменных окружения.
+
+| Переменная | Что это | Обязательна |
+|---|---|---|
+| BOT_TOKEN | токен бота от BotFather | да |
+| KINOPOISK_API_TOKEN | токен kinopoisk.dev | да |
+| DB_NAME | имя базы данных | да |
+| DB_USER | пользователь базы данных | да |
+| DB_PASSWORD | пароль пользователя базы данных | да |
+| TELEGRAM_PROXY_HOST | адрес прокси для Telegram | нет |
+| TELEGRAM_PROXY_PORT | порт прокси | если задан адрес |
+| TELEGRAM_PROXY_TYPE | тип прокси: SOCKS5, SOCKS4 или HTTP (по умолчанию SOCKS5) | нет |
+| TELEGRAM_PROXY_USER | логин прокси | нет |
+| TELEGRAM_PROXY_PASSWORD | пароль прокси | если задан логин |
+
+### Прокси для Telegram
+
+Серверы в России могут не иметь доступа к `api.telegram.org`: проверка
+`curl -m 10 https://api.telegram.org` даёт код `000`, а в логах бота появляется
+`Network is unreachable`. В этом случае бот ходит в Telegram через SOCKS5-прокси за пределами РФ.
+Задайте переменные `TELEGRAM_PROXY_*` из таблицы выше.
+
+Прокси проверяется с сервера:
+`curl -m 10 -x socks5h://<логин>:<пароль>@<адрес>:<порт> -s -o /dev/null -w "%{http_code}\n" https://api.telegram.org`
+(ответ `302` или `404` значит, что прокси работает). Если `TELEGRAM_PROXY_HOST` не задана, бот
+подключается напрямую (так работает локальный запуск и серверы с доступом к Telegram). Настройки
+читает класс `telegram/BotOptionsFactory`, а логин и пароль передаются Java через `Authenticator`.
+
+### Запуск и проверка
+
+```bash
+docker compose up -d --build
+docker compose ps
+docker compose logs -f bot
+```
+
+- `up -d --build` собирает образ бота по `Dockerfile` (двухэтапная сборка: Maven собирает jar, затем
+  в лёгкий образ с JRE 25 копируются только jar и библиотеки), поднимает PostgreSQL 16 и бота в
+  фоне. Бот стартует после того, как база прошла проверку `pg_isready`.
+- `ps` должен показать оба сервиса в состоянии `Up`, в логах бота должна быть строка «Бот запущен!».
+- После этого напишите боту `/start`, `/find Матрица`, нажмите «Добавить в список», затем `/list`.
+- Чтобы убедиться, что отвечает именно сервер, выключите локальный запуск бота и компьютер. Для
+  проверки автозапуска выполните `reboot`: после перезагрузки контейнеры поднимаются сами
+  (`restart: unless-stopped`).
+
+С одним токеном может работать только один экземпляр бота. Если бот запущен ещё и локально, Telegram
+ответит `Conflict: terminated by other getUpdates request`.
+
+### Обновление и остановка
+
+- Обновление: скопируйте новую версию и выполните `docker compose up -d --build bot`. Если после
+  правок поведение не изменилось, пересоберите без кэша:
+  `docker compose build --no-cache bot && docker compose up -d --force-recreate bot`.
+- Остановка бота: `docker compose stop bot`. Запуск: `docker compose start bot`.
+- Полная остановка с удалением контейнеров (данные сохранятся): `docker compose down`. Команда
+  `docker compose down -v` удалит и данные базы.
+- Данные лежат в томе `pgdata` и переживают перезапуск и пересборку. Копия базы:
+  `docker compose exec db pg_dump -U <DB_USER> <DB_NAME> > backup.sql`.
+- База слушает только `127.0.0.1` сервера, наружу порт не открыт.
+
+### Частые проблемы
+
+| Проблема | Причина | Решение |
+|---|---|---|
+| `docker: command not found` | Docker не установлен | Выполнить установку из шага 2 |
+| `no configuration file provided: not found` | Команда запущена не из папки проекта | Перейти (`cd`) в папку с `docker-compose.yml` |
+| Таймауты при скачивании образа | Нестабильный канал до Docker Hub | Повторить `docker compose up -d --build` |
+| `invalid target release` при сборке | Версия Java в `pom.xml` не совпадает с образом | Привести к единой версии (25) в `pom.xml` и `Dockerfile` |
+| Бот молчит, в логах `Network is unreachable` | Сервер не достаёт до Telegram | Настроить прокси (шаг 5) |
+| Переменных прокси нет в контейнере | В `docker-compose.yml` нет строк `TELEGRAM_PROXY_*` | Добавить их в секцию `bot` и выполнить `docker compose up -d --force-recreate bot` |
+| `Conflict: terminated by other getUpdates` | Бот с этим токеном запущен ещё где-то | Остановить второй экземпляр |

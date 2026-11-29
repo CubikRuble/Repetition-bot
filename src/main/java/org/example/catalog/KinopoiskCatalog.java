@@ -1,9 +1,5 @@
 package org.example.catalog;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -15,6 +11,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+
 /**
  * Каталог фильмов на основе Кинопоиска (неофициальный API kinopoisk.dev): отправляет запрос
  * поиска и разбирает JSON-ответ в список {@link Movie}.
@@ -22,16 +23,16 @@ import java.util.List;
 public class KinopoiskCatalog implements MovieCatalog {
 
     /** Адрес поиска фильмов по названию. */
-    private static final String SEARCH_URL = "https://api.kinopoisk.dev/v1.4/movie/search";
+    private static final String SEARCH_URL = "https://eu-api.poiskkino.dev/v1.4/movie/search";
 
     /** Название заголовка, в котором передаётся токен доступа. */
     private static final String TOKEN_HEADER = "X-API-KEY";
 
     /** Максимальное время ожидания ответа сайта в секундах. */
-    private static final int timeoutSeconds = 10;
+    private final int timeoutSeconds = 10;
 
     /** Код успешного ответа HTTP. */
-    private static final int httpOk = 200;
+    private final int httpOk = 200;
 
     /** Токен доступа к API. */
     private final String apiToken;
@@ -47,6 +48,7 @@ public class KinopoiskCatalog implements MovieCatalog {
         this.apiToken = apiToken;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(timeoutSeconds))
+                .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
     }
 
@@ -70,7 +72,13 @@ public class KinopoiskCatalog implements MovieCatalog {
             HttpResponse<String> response = httpClient.send(request,
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() != httpOk) {
-                throw new IOException("Кинопоиск ответил с кодом " + response.statusCode());
+                String location = response.headers()
+                        .firstValue("Location")
+                        .orElse("не указан");
+                throw new IOException(
+                        "Кинопоиск ответил с кодом " + response.statusCode()
+                                + ". Адрес перенаправления: " + location
+                );
             }
             return parse(response.body());
         } catch (InterruptedException e) {
