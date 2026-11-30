@@ -11,17 +11,14 @@ import java.util.List;
 import org.example.catalog.Movie;
 
 /**
- * Реализация хранилища на JDBC: списки пользователей лежат в таблице базы данных
- * (фильм сохраняется целиком, вместе с идентификатором Кинопоиска и оценкой пользователя)
- * и не пропадают после перезапуска бота. Рассчитана на SQLite, но использует только
- * стандартный SQL. Класс сам управляет соединениями: каждая операция открывает своё соединение
- * и закрывает его до возврата, поэтому снаружи нечего закрывать, а общего состояния,
- * которое нужно защищать блокировками, нет.
+ * Реализация хранилища на JDBC для сервера баз данных PostgreSQL: списки пользователей лежат
+ * в таблице (фильм сохраняется целиком, вместе с идентификатором Кинопоиска и оценкой пользователя)
+ * и не пропадают после перезапуска бота. База работает отдельным сервером (в проекте её поднимает
+ * Docker Compose), а не файлом рядом с программой. Класс сам управляет соединениями: каждая операция
+ * открывает своё соединение и закрывает его до возврата, поэтому снаружи нечего закрывать,
+ * а общего состояния, которое нужно защищать блокировками, нет.
  */
 public class JdbcWatchlistStorage implements WatchlistStorage {
-
-    /** Название таблицы со списками фильмов. */
-    private static final String TABLE_NAME = "watchlist_movies";
 
     /** Название столбца с оценкой пользователя. */
     private static final String RATING_COLUMN = "user_rating";
@@ -32,15 +29,9 @@ public class JdbcWatchlistStorage implements WatchlistStorage {
      * Столбец user_rating хранит оценку пользователя, 0 означает «не оценён».
      */
     private static final String CREATE_TABLE_SQL = "CREATE TABLE IF NOT EXISTS watchlist_movies ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, movie_id INTEGER NOT NULL, "
-            + "title TEXT NOT NULL, year INTEGER NOT NULL, rating REAL NOT NULL, "
+            + "id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, movie_id BIGINT NOT NULL, "
+            + "title TEXT NOT NULL, year INTEGER NOT NULL, rating DOUBLE PRECISION NOT NULL, "
             + "user_rating INTEGER NOT NULL DEFAULT 0, UNIQUE (user_id, movie_id))";
-
-    /**
-     * Запрос, добавляющий столбец оценки в таблицу, созданную до появления оценок. У уже
-     * сохранённых фильмов оценка становится равной 0, то есть «не оценён».
-     */
-    private static final String ADD_RATING_COLUMN_SQL = "ALTER TABLE watchlist_movies ADD COLUMN user_rating INTEGER NOT NULL DEFAULT 0";
 
     /** Запрос на получение фильмов пользователя вместе с оценками в порядке добавления. */
     private static final String SELECT_SQL = "SELECT movie_id, title, year, rating, user_rating FROM watchlist_movies WHERE user_id = ? ORDER BY id";
@@ -57,21 +48,26 @@ public class JdbcWatchlistStorage implements WatchlistStorage {
     /** Адрес базы данных в формате JDBC. */
     private final String jdbcUrl;
 
+    /** Имя пользователя базы данных. */
+    private final String user;
+
+    /** Пароль пользователя базы данных. */
+    private final String password;
+
     /**
-     * Запоминает адрес базы данных, создаёт таблицу, если её ещё нет, и добавляет в таблицу,
-     * созданную прежней версией бота, столбец оценки: сохранённые списки при этом не теряются.
-     * @param jdbcUrl адрес базы данных, например {@code jdbc:sqlite:watchlist.db}; для базы в
-     *                оперативной памяти не подходит, так как у каждого соединения она была бы своя
-     * @throws IllegalStateException если базу не удалось открыть или подготовить
+     * Запоминает параметры подключения и создаёт таблицу, если её ещё нет.
+     * @param jdbcUrl адрес базы данных, например {@code jdbc:postgresql://localhost:5432/moviebot}
+     * @param user имя пользователя базы данных
+     * @param password пароль пользователя базы данных
+     * @throws IllegalStateException если к базе не удалось подключиться или подготовить её
      */
-    public JdbcWatchlistStorage(String jdbcUrl) {
+    public JdbcWatchlistStorage(String jdbcUrl, String user, String password) {
         this.jdbcUrl = jdbcUrl;
+        this.user = user;
+        this.password = password;
         try (Connection connection = openConnection();
              Statement statement = connection.createStatement()) {
             statement.executeUpdate(CREATE_TABLE_SQL);
-            if (!hasRatingColumn(connection)) {
-                statement.executeUpdate(ADD_RATING_COLUMN_SQL);
-            }
         } catch (SQLException e) {
             throw new IllegalStateException("Не удалось подготовить базу данных " + jdbcUrl, e);
         }
@@ -165,24 +161,11 @@ public class JdbcWatchlistStorage implements WatchlistStorage {
     }
 
     /**
-     * Проверяет, есть ли в таблице фильмов столбец оценки. Использует стандартные метаданные JDBC,
-     * поэтому не зависит от конкретной базы данных.
-     * @param connection открытое соединение с базой
-     * @return {@code true}, если столбец оценки уже создан
-     * @throws SQLException если метаданные прочитать не удалось
-     */
-    private boolean hasRatingColumn(Connection connection) throws SQLException {
-        try (ResultSet columns = connection.getMetaData().getColumns(null, null, TABLE_NAME, RATING_COLUMN)) {
-            return columns.next();
-        }
-    }
-
-    /**
      * Открывает новое соединение с базой данных. Закрывает его тот, кто вызвал метод.
      * @return открытое соединение
      * @throws SQLException если соединение открыть не удалось
      */
     private Connection openConnection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl);
+        return DriverManager.getConnection(jdbcUrl, user, password);
     }
 }
