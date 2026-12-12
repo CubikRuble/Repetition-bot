@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.Set;
-
 import org.example.catalog.Movie;
 import org.example.storage.WatchlistEntry;
 
@@ -30,7 +29,6 @@ import org.example.storage.WatchlistEntry;
  * Класс ничего не знает ни о хранилище, ни о Telegram: он получает готовые списки и возвращает список.
  */
 public final class Recommender {
-
     /**
      * Наименьшее число общих оценённых фильмов, при котором сходство вообще считается.
      */
@@ -63,8 +61,7 @@ public final class Recommender {
 
     /**
      * Подбирает рекомендации для пользователя.
-     *
-     * @param mine   все записи списка текущего пользователя: и оценённые, и нет
+     * @param mine все записи списка текущего пользователя: и оценённые, и нет
      * @param others оценённые фильмы остальных пользователей: идентификатор пользователя и его записи
      * @return не больше {@link #MAX_RESULTS} рекомендаций, лучшие первыми; пустой список, если советовать нечего
      */
@@ -106,5 +103,46 @@ public final class Recommender {
         result.sort(Comparator.comparingDouble(Recommendation::expectedRating).reversed()
                 .thenComparing(recommendation -> recommendation.movie().title()));
         return List.copyOf(result.subList(0, Math.min(MAX_RESULTS, result.size())));
+    }
+
+    /**
+     * Считает степень сходства двух пользователей по их оценкам: S = 1 − d / 9, где d — средняя
+     * разница оценок на общих фильмах. S = 1 означает полностью совпадающие оценки, S = 0 — на каждом
+     * общем фильме одна оценка 1, а другая 10.
+     * @param first оценки первого пользователя: идентификатор фильма и оценка
+     * @param second оценки второго пользователя
+     * @return сходство от 0 до 1 или пустое значение, если общих оценённых фильмов меньше двух
+     */
+    OptionalDouble similarity(Map<Long, Integer> first, Map<Long, Integer> second) {
+        int commonCount = 0;
+        int differenceSum = 0;
+        for (Map.Entry<Long, Integer> mine : first.entrySet()) {
+            Integer theirRating = second.get(mine.getKey());
+            if (theirRating != null) {
+                commonCount++;
+                differenceSum += Math.abs(mine.getValue() - theirRating);
+            }
+        }
+        if (commonCount < MIN_COMMON_FILMS) {
+            return OptionalDouble.empty();
+        }
+        double averageDifference = (double) differenceSum / commonCount;
+        return OptionalDouble.of(1.0 - averageDifference / MAX_RATING_DIFFERENCE);
+    }
+
+    /**
+     * Собирает оценки пользователя в таблицу «идентификатор фильма — оценка». Фильмы без оценки
+     * в таблицу не попадают, потому что мнения о них у пользователя нет.
+     * @param entries записи списка пользователя
+     * @return оценки пользователя
+     */
+    private Map<Long, Integer> ratingsByMovieId(List<WatchlistEntry> entries) {
+        Map<Long, Integer> ratings = new HashMap<>();
+        for (WatchlistEntry entry : entries) {
+            if (entry.isWatched()) {
+                ratings.put(entry.movie().id(), entry.userRating());
+            }
+        }
+        return ratings;
     }
 }

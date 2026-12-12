@@ -40,6 +40,7 @@ class BotLogicTest {
             + "/pick [после <год>] — посоветовать непросмотренный фильм из списка\n"
             + "/rate <номер> <оценка> — оценить фильм из списка (от 1 до 10) и отметить его просмотренным\n"
             + "/stats — показать число просмотренных фильмов и среднюю оценку\n"
+            + "/recommend — посоветовать фильмы по оценкам пользователей с похожим вкусом\n"
             + "/cancel — отменить текущий диалог\n"
             + "/help — показать эту справку";
 
@@ -54,6 +55,10 @@ class BotLogicTest {
 
     /** Ожидаемый ответ на /stats, если оценок нет. */
     private static final String NO_RATINGS = "Вы пока ничего не оценили";
+
+    /** Ожидаемый ответ на /recommend, если рекомендаций нет. */
+    private static final String NO_RECOMMENDATIONS =
+            "Пока нет рекомендаций: оцените ещё несколько фильмов командой /rate <номер> <оценка>";
 
     /** Ожидаемый ответ на /pick, если советовать нечего. */
     private static final String NOTHING_TO_PICK = "В вашем списке нет подходящих фильмов";
@@ -125,7 +130,7 @@ class BotLogicTest {
 
     /** Команды, которые во время диалога должны отклоняться. */
     private final String[] allCommands = {"/start", "/help", "/find Аватар", "/save 1", "/list",
-            "/remove Матрица", "/pick", "/rate 1 5", "/stats", "/more"};
+            "/remove Матрица", "/pick", "/rate 1 5", "/stats", "/recommend", "/more"};
 
     /** Ожидаемый ответ на /find «Остров»: три разных фильма, два из них одного года. */
     private static final String ISLAND_RESULTS = "Найдено:\n"
@@ -152,6 +157,8 @@ class BotLogicTest {
         catalogAnswers.put("загадка", List.of(new Movie(30, "Загадка", 0, 9.0)));
         catalogAnswers.put("аватар", List.of(new Movie(5, "Аватар", 2009, 7.9)));
         catalogAnswers.put("интерстеллар", List.of(new Movie(9, "Интерстеллар", 2014, 8.6)));
+        catalogAnswers.put("начало", List.of(new Movie(40, "Начало", 2010, 8.7)));
+        catalogAnswers.put("побег", List.of(new Movie(41, "Побег из Шоушенка", 1994, 9.1)));
         catalogAnswers.put("остров", List.of(
                 new Movie(10, "Остров", 2005, 7.5),
                 new Movie(11, "Остров", 2010, 6.9),
@@ -164,6 +171,79 @@ class BotLogicTest {
             return found.subList(0, Math.min(limit, found.size()));
         };
         logic = new BotLogic(new FakeStorage(), catalog);
+    }
+
+    /**
+     * Рекомендации: сходство считается по оценкам, вклад пользователя зависит от сходства, непохожий
+     * пользователь не учитывается (пример 3 из постановки задачи).
+     */
+    @Test
+    void recommendByWeightedSimilarity() {
+        rateAll(firstUserId, new String[] {"Матрица", "Аватар"}, new int[] {9, 7});
+        rateAll(secondUserId, new String[] {"Матрица", "Аватар", "Интерстеллар"}, new int[] {9, 7, 10});
+        rateAll(3L, new String[] {"Матрица", "Аватар", "Интерстеллар", "Начало"}, new int[] {8, 6, 8, 8});
+        rateAll(4L, new String[] {"Матрица", "Аватар", "Побег"}, new int[] {3, 2, 10});
+
+        Assertions.assertEquals("Рекомендую:\n"
+                + "1. Интерстеллар (2014), ожидаемая оценка 9.1\n"
+                + "2. Начало (2010), ожидаемая оценка 8.0", say(firstUserId, "/recommend"));
+    }
+
+    /**
+     * Рекомендация с одним похожим пользователем: ожидаемая оценка равна его оценке (пример 1).
+     */
+    @Test
+    void recommendFromSingleSimilarUser() {
+        rateAll(firstUserId, new String[] {"Матрица", "Аватар"}, new int[] {9, 7});
+        rateAll(secondUserId, new String[] {"Матрица", "Аватар", "Интерстеллар"}, new int[] {9, 7, 10});
+
+        Assertions.assertEquals("Рекомендую:\n1. Интерстеллар (2014), ожидаемая оценка 10.0",
+                say(firstUserId, "/recommend"));
+    }
+
+    /**
+     * Рекомендаций нет: у пользователя нет оценок, и бот подсказывает, что делать (пример 2).
+     */
+    @Test
+    void recommendWithoutRatings() {
+        rateAll(secondUserId, new String[] {"Матрица", "Аватар", "Интерстеллар"}, new int[] {9, 7, 10});
+
+        Assertions.assertEquals(NO_RECOMMENDATIONS, say(firstUserId, "/recommend"));
+    }
+
+    /**
+     * Рекомендаций нет, если нет ни одного другого пользователя.
+     */
+    @Test
+    void recommendWithoutOtherUsers() {
+        rateAll(firstUserId, new String[] {"Матрица", "Аватар"}, new int[] {9, 7});
+
+        Assertions.assertEquals(NO_RECOMMENDATIONS, say(firstUserId, "/recommend"));
+    }
+
+    /**
+     * Фильм из собственного списка (даже неоценённый) не рекомендуется.
+     */
+    @Test
+    void recommendSkipsFilmsFromOwnList() {
+        rateAll(firstUserId, new String[] {"Матрица", "Аватар"}, new int[] {9, 7});
+        saveFirstFound(firstUserId, "Интерстеллар");
+        rateAll(secondUserId, new String[] {"Матрица", "Аватар", "Интерстеллар"}, new int[] {9, 7, 10});
+
+        Assertions.assertEquals(NO_RECOMMENDATIONS, say(firstUserId, "/recommend"));
+    }
+
+    /**
+     * Команда не чувствительна к регистру, понимает суффикс бота и не меняет состояние диалога:
+     * после неё бот по-прежнему листает результаты поиска (после /save он остался в этом состоянии).
+     */
+    @Test
+    void recommendKeepsDialogState() {
+        rateAll(firstUserId, new String[] {"Матрица", "Аватар"}, new int[] {9, 7});
+        rateAll(secondUserId, new String[] {"Матрица", "Аватар", "Интерстеллар"}, new int[] {9, 7, 10});
+
+        Assertions.assertTrue(say(firstUserId, "/RECOMMEND@moviebot").startsWith("Рекомендую:"));
+        Assertions.assertEquals(NO_MORE, say(firstUserId, "/more"));
     }
 
     /**
@@ -1365,6 +1445,20 @@ class BotLogicTest {
     }
 
     /**
+     * Добавляет пользователю фильмы и оценивает их, как это делают команды /find, /save и /rate.
+     * Номер в списке равен порядку фильма в массиве.
+     * @param userId идентификатор пользователя
+     * @param titles названия фильмов для поиска
+     * @param ratings оценки фильмов в том же порядке
+     */
+    private void rateAll(long userId, String[] titles, int[] ratings) {
+        for (int i = 0; i < titles.length; i++) {
+            saveFirstFound(userId, titles[i]);
+            say(userId, "/rate " + (i + 1) + " " + ratings[i]);
+        }
+    }
+
+    /**
      * Ищет фильм и сохраняет первый из найденных, как это делает пользователь командами /find и /save.
      * @param userId идентификатор пользователя
      * @param title название для поиска
@@ -1422,6 +1516,22 @@ class BotLogicTest {
                 }
             }
             return false;
+        }
+
+        /**
+         * Возвращает оценённые фильмы всех пользователей, кроме указанного.
+         * @param userId идентификатор пользователя, чьи записи исключаются
+         * @return оценённые записи по идентификаторам других пользователей
+         */
+        @Override
+        public Map<Long, List<WatchlistEntry>> getRatedByOthers(long userId) {
+            Map<Long, List<WatchlistEntry>> result = new HashMap<>();
+            for (Map.Entry<Long, List<WatchlistEntry>> saved : lists.entrySet()) {
+                if (saved.getKey() != userId) {
+                    result.put(saved.getKey(), saved.getValue().stream().filter(WatchlistEntry::isWatched).toList());
+                }
+            }
+            return result;
         }
 
         /**
