@@ -7,7 +7,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.example.catalog.Movie;
 
 /**
@@ -35,6 +37,10 @@ public class JdbcWatchlistStorage implements WatchlistStorage {
 
     /** Запрос на получение фильмов пользователя вместе с оценками в порядке добавления. */
     private static final String SELECT_SQL = "SELECT movie_id, title, year, rating, user_rating FROM watchlist_movies WHERE user_id = ? ORDER BY id";
+
+    /** Запрос на получение оценённых фильмов всех пользователей, кроме указанного. */
+    private static final String SELECT_RATED_BY_OTHERS_SQL = "SELECT user_id, movie_id, title, year, rating, user_rating "
+            + "FROM watchlist_movies WHERE user_id <> ? AND user_rating > 0 ORDER BY user_id, id";
 
     /** Запрос на сохранение оценки фильма пользователя; прежняя оценка заменяется. */
     private static final String RATE_SQL = "UPDATE watchlist_movies SET user_rating = ? WHERE user_id = ? AND movie_id = ?";
@@ -95,6 +101,32 @@ public class JdbcWatchlistStorage implements WatchlistStorage {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Не удалось прочитать список пользователя " + userId, e);
+        }
+    }
+
+    /**
+     * Возвращает оценённые фильмы всех пользователей, кроме указанного, сгруппированные по пользователям.
+     * @param userId идентификатор пользователя, чьи записи исключаются
+     * @return неизменяемая таблица: идентификатор пользователя и его оценённые фильмы
+     * @throws IllegalStateException если запрос к базе не удался
+     */
+    @Override
+    public Map<Long, List<WatchlistEntry>> getRatedByOthers(long userId) {
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(SELECT_RATED_BY_OTHERS_SQL)) {
+            statement.setLong(1, userId);
+            try (ResultSet rows = statement.executeQuery()) {
+                Map<Long, List<WatchlistEntry>> byUser = new LinkedHashMap<>();
+                while (rows.next()) {
+                    Movie movie = new Movie(rows.getLong("movie_id"), rows.getString("title"),
+                            rows.getInt("year"), rows.getDouble("rating"));
+                    byUser.computeIfAbsent(rows.getLong("user_id"), id -> new ArrayList<>())
+                            .add(new WatchlistEntry(movie, rows.getInt(RATING_COLUMN)));
+                }
+                return Map.copyOf(byUser);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Не удалось прочитать оценки других пользователей", e);
         }
     }
 
