@@ -13,8 +13,8 @@ import org.example.storage.WatchlistStorage;
 
 /**
  * Логика диалога бота: список «посмотреть позже», поиск фильмов в каталоге, оценки просмотренных
- * фильмов, статистика и подбор фильма. Диалог устроен как конечный автомат: у каждого пользователя
- * есть состояние ({@link DialogState}), и от него зависит, как бот понимает очередное сообщение.
+ * фильмов, статистика, подбор фильма и рекомендации по похожим вкусам. Диалог устроен как конечный автомат:
+ * у каждого пользователя есть состояние ({@link DialogState}), и от него зависит, как бот понимает очередное сообщение.
  * Через автомат проходят все команды. Команды {@code /find}, {@code /save}, {@code /remove}
  * и {@code /rate}, отправленные без аргументов, начинают пошаговый диалог, а {@code /cancel}
  * в любой момент возвращает бота в начальное состояние. Результаты поиска и список показываются
@@ -34,6 +34,7 @@ public class BotLogic {
             + "/pick [после <год>] — посоветовать непросмотренный фильм из списка\n"
             + "/rate <номер> <оценка> — оценить фильм из списка (от 1 до 10) и отметить его просмотренным\n"
             + "/stats — показать число просмотренных фильмов и среднюю оценку\n"
+            + "/recommend — посоветовать фильмы по оценкам пользователей с похожим вкусом\n"
             + "/cancel — отменить текущий диалог\n"
             + "/help — показать эту справку";
 
@@ -66,6 +67,10 @@ public class BotLogic {
 
     /** Ответ на /stats, если пользователь ещё не оценил ни одного фильма. */
     private static final String NO_RATINGS_TEXT = "Вы пока ничего не оценили";
+
+    /** Ответ на /recommend, если рекомендаций нет. */
+    private static final String NO_RECOMMENDATIONS_TEXT =
+            "Пока нет рекомендаций: оцените ещё несколько фильмов командой /rate <номер> <оценка>";
 
     /** Вопрос бота, когда он ждёт название фильма. */
     private static final String TITLE_PROMPT = "Введите название фильма";
@@ -137,6 +142,9 @@ public class BotLogic {
     /** Каталог, в котором ищутся фильмы. */
     private final MovieCatalog catalog;
 
+    /** Подбор рекомендаций по похожим вкусам. */
+    private final Recommender recommender = new Recommender();
+
     /** Диалоги пользователей: у каждого пользователя своё состояние автомата и свои данные. */
     private final Map<Long, Dialog> dialogs = new ConcurrentHashMap<>();
 
@@ -188,6 +196,7 @@ public class BotLogic {
             case "/pick" -> new Reply(pickMovie(userId, argument));
             case "/rate" -> argument.isEmpty() ? startRate(userId, dialog) : new Reply(rateMovie(userId, argument));
             case "/stats" -> new Reply(showStats(userId));
+            case "/recommend" -> new Reply(recommend(userId));
             default -> new Reply(UNKNOWN_TEXT);
         };
     }
@@ -626,6 +635,28 @@ public class BotLogic {
             }
         }
         return best == null ? "В вашем списке нет подходящих фильмов" : "Советую посмотреть: " + describe(best);
+    }
+
+    /**
+     * Подбирает фильмы по оценкам пользователей с похожим вкусом (алгоритм описан в {@link Recommender}).
+     * @param userId идентификатор пользователя
+     * @return нумерованный список рекомендаций с ожидаемой оценкой или сообщение, что рекомендаций нет
+     */
+    private String recommend(long userId) {
+        List<Recommendation> recommendations =
+                recommender.recommend(storage.getAll(userId), storage.getRatedByOthers(userId));
+        if (recommendations.isEmpty()) {
+            return NO_RECOMMENDATIONS_TEXT;
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("Рекомендую:");
+        for (int i = 0; i < recommendations.size(); i++) {
+            Recommendation recommendation = recommendations.get(i);
+            lines.add(String.format(Locale.ROOT, "%d. %s (%d), ожидаемая оценка %.1f", i + 1,
+                    recommendation.movie().title(), recommendation.movie().year(),
+                    recommendation.expectedRating()));
+        }
+        return String.join("\n", lines);
     }
 
     /**
